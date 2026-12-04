@@ -62,6 +62,27 @@
 //   a door into the records with no reason to exist yet. Unpublishing — which
 //   is what "take it down" actually means — is a status change through the PUT
 //   above, and it is logged as one.
+//
+// ── 2026-12-04: this file is rp-site-kit/functions/api/post.ts ─────────────
+// The central editor at rp-editor.pages.dev/v1/ is ONE deployment serving every
+// site, and it offers Schedule, All posts and Move to trash. Until today this
+// repo's copy accepted none of those three request shapes: a `{trash:true}` body
+// fell through to the validator and came back "A post needs a title.", and
+// `status:'scheduled'` came back "bad status". Both are 422s the editor shows as
+// nothing much, which is why it went unnoticed. The shapes the editor sends are
+// pinned in rp-site-kit/scripts/check-post-contract.mjs and checked by
+// `npm run check` there, so this cannot drift back quietly.
+//
+// What is genuinely different in THIS repo, and is not drift:
+//  · NO read-only refusal on the PUT. functions/_editor-session.ts here has
+//    no `readOnly`/`READ_ONLY_REFUSAL` yet - the kit and rp-launch have them
+//    and this repo has not had that port. Deliberately left to the session
+//    work rather than half-added to one endpoint. NOT BUILT here.
+//  · No blog pages in src/pages and no pull-posts step, so a post here has
+//    no page on the site yet; the endpoint answers, the pages are separate.
+//  · migrations/ holds 0023 only. 0024 and 0026 live in the kit and are
+//    applied per tenant by rp-site-kit/scripts/migrate-fleet.mjs.
+//
 import { readSessionFull, type EditorEnv } from '../_editor-session';
 import { versionGate } from '../_conflict';
 import { askForABuild, type BuildHookEnv } from '../_build-hook';
@@ -86,7 +107,6 @@ const COLLECTION = 'blog';
 // for a five-minute cron and then for QUIET_SECONDS of silence on top. See
 // functions/_build-hook.ts.
 interface PostEnv extends EditorEnv, BuildHookEnv {}
-
 
 const OK_SLUG = /^[a-z0-9][a-z0-9-]{0,80}$/;
 const OK_PATH = /^\/[A-Za-z0-9\-._~/%]{0,300}$/;
@@ -114,7 +134,13 @@ function vet(b: Record<string, unknown>, existing: Row | null) {
   if (category.length > MAX.category) throw new Error('That category name is too long.');
 
   const status = str(b.status) || 'published';
-  if (status !== 'draft' && status !== 'published') throw new Error('bad status');
+  // ⚠️ THREE STATES SINCE 2026-11-12. 'scheduled' is a post with a future date
+  // that nothing has published yet: scripts/_content-rows.mjs builds
+  // status='published' and only that, so a scheduled post is absent from the
+  // site exactly like a draft, and publisher/src/index.ts flips it on its day.
+  if (status !== 'draft' && status !== 'published' && status !== 'scheduled') {
+    throw new Error('bad status');
+  }
 
   // The date as the client picked it. A date-only value keeps the time of day
   // the record already had, so saving a post without touching its date cannot
@@ -137,6 +163,7 @@ function vet(b: Record<string, unknown>, existing: Row | null) {
     }
   }
   if (status === 'published' && !published_at) throw new Error('A published post needs a date.');
+  if (status === 'scheduled' && !published_at) throw new Error('A scheduled post needs a date.');
 
   const image = str(b.image).trim();
   if (image && !OK_PATH.test(image)) throw new Error('That is not a photo on your site.');
@@ -148,14 +175,46 @@ function vet(b: Record<string, unknown>, existing: Row | null) {
   const body = str(b.body).replace(/\r\n?/g, '\n');
   if (body.length > MAX.body) throw new Error('That post is too long to save.');
 
-  return { title, description, author, category, status, published_at, image, image_alt, body };
+  // The words this post goes into search with, when they are not its own
+  // title. Empty means "use the title" — which is what the post page did
+  // before this existed and still does, so an empty string is not a missing
+  // value here, it is the default (Eric, 2026-11-12: the field "should show the
+  // actual text there. The user can then edit it").
+  const meta_title = clean(b.meta_title).slice(0, MAX.title);
+
+  // ── the moment a scheduled post goes out ────────────────────────────────
+  // ⚠️ NOT `published_at`, DELIBERATELY. published_at is the DISPLAY date and
+  // it is stored at noon UTC precisely so that reading it back in any American
+  // timezone lands on the day the client picked (src/lib/posts.js). An instant
+  // written there would move the printed date: 9pm on the 13th in Madison is
+  // 03:00 UTC on the 14th, and the post would carry a date its author never
+  // chose. So the instant lives in `extra`, which is the column 0023 keeps for
+  // per-collection facts, and the two never argue: the site reads the day, the
+  // publisher reads the instant.
+  let publish_at = '';
+  const rawWhen = str(b.publish_at).trim();
+  if (rawWhen) {
+    const d = new Date(rawWhen);
+    if (Number.isNaN(d.valueOf())) throw new Error('That time did not make sense.');
+    publish_at = d.toISOString();
+  }
+  if (status === 'scheduled' && !publish_at) throw new Error('A scheduled post needs a time.');
+  // Only a scheduled post waits for a clock. Publishing it, or putting it back
+  // to a draft, clears it - otherwise the Worker would publish a draft on a day
+  // nobody remembers asking for.
+  if (status !== 'scheduled') publish_at = '';
+
+  return {
+    title, description, author, category, status, published_at, image, image_alt, body,
+    meta_title, publish_at,
+  };
 }
 
 interface Row {
   collection: string; slug: string; status: string; title: string; description: string | null;
   body: string; body_format: string; published_at: string | null; updated_at: string | null;
   author: string | null; image: string | null; image_alt: string | null; category: string | null;
-  sort_order: number | null; extra: string; origin: string;
+  sort_order: number | null; extra: string; origin: string; deleted_at?: string | null;
   created_at: string; touched_at: string; touched_by: string | null;
 }
 
@@ -187,6 +246,21 @@ const idOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
  * filed; the row carries the words either way, which is what the client asked
  * for.
  */
+/**
+ * `extra` with some keys set, and any whose value is empty removed. Whatever
+ * else the column holds is carried through untouched, and a column that is not
+ * valid JSON is replaced rather than appended to, because the alternative is
+ * writing something that will not parse next time either.
+ */
+function extraWith(raw: string | null | undefined, set: Record<string, string>): string {
+  let bag: Record<string, unknown> = {};
+  try { bag = JSON.parse(raw || '{}') || {}; } catch { bag = {}; }
+  for (const [key, value] of Object.entries(set)) {
+    if (value) bag[key] = value; else delete bag[key];
+  }
+  return JSON.stringify(bag);
+}
+
 async function keepFacets(db: D1Database, author: string, category: string, now: string) {
   const jobs: D1PreparedStatement[] = [];
   if (author) {
@@ -270,6 +344,48 @@ export const onRequestGet: PagesFunction<PostEnv> = async ({ request, env }) => 
     }
   }
 
+  // ── every post, for the drawer that lists them ──────────────────────────
+  // Until 2026-11-12 a draft could not be reached at all once the composer was
+  // closed: the site builds published posts only, so there was no link to one
+  // anywhere, on any page. This is the list the R menu's All posts opens.
+  //
+  // ⚠️ IT IS BEHIND THE SAME SESSION AS EVERYTHING ELSE HERE. readSessionFull
+  // has already refused an unsigned request above; a draft is the client's
+  // unpublished writing and this endpoint is the only place it is readable.
+  //
+  // No body: a list of thirty posts does not need thirty bodies, and the
+  // composer fetches the one it opens by slug anyway.
+  if (url.searchParams.get('list')) {
+    // ⚠️ THE THIRTY DAYS ARE ENFORCED, not promised. Same rule as the photo
+    // library (functions/_trash.ts): the sweep runs when somebody opens the
+    // list, which costs one indexed DELETE and needs no cron per client. A
+    // post that outlives its thirty days in a list nobody opens harms nobody.
+    try {
+      const cut = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      await env.DB.prepare(
+        'DELETE FROM posts WHERE collection = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2',
+      ).bind(COLLECTION, cut).run();
+    } catch (e) { console.error('post trash sweep', String(e).slice(0, 160)); }
+    try {
+      // ?list=blog         what the client has
+      // ?list=blog&trash=1  what they have thrown away, for thirty days
+      const inTrash = url.searchParams.get('trash') === '1';
+      const rows = await env.DB.prepare(
+        `SELECT slug, status, title, description, published_at, updated_at, category,
+                author, image, image_alt, extra, deleted_at, touched_at, touched_by
+           FROM posts WHERE collection = ?1
+            AND deleted_at IS ${inTrash ? 'NOT NULL' : 'NULL'}
+          ORDER BY COALESCE(published_at, touched_at) DESC, slug`,
+      ).bind(COLLECTION).all<Partial<Row>>();
+      return json({ posts: rows.results || [], rp: sess.rp === true, blog: mayStart });
+    } catch (e) {
+      const msg = String(e);
+      console.error('post list', msg.slice(0, 160));
+      if (/no such table/i.test(msg)) return json({ error: 'Posts are not set up on this site yet.' }, 503);
+      return json({ error: 'That list did not load.' }, 503);
+    }
+  }
+
   const slug = str(url.searchParams.get('slug'));
   if (!OK_SLUG.test(slug)) return json({ error: 'bad slug' }, 422);
   try {
@@ -332,6 +448,33 @@ export const onRequestPut: PagesFunction<PostEnv> = async ({ request, env }) => 
       }, 409);
     }
 
+    // ── the trash ──────────────────────────────────────────────────────────
+    // ⚠️ NOT A DELETE. 0026 and functions/_trash.ts: a post goes out of sight
+    // for thirty days and comes back whole, because a client deleting the
+    // wrong post at 9pm should not need us. The row keeps its slug, so the
+    // address cannot be taken by something else while it waits.
+    if (b.trash === true || b.restore === true) {
+      if (!existing) return json({ error: 'no such post' }, 404);
+      const when = b.trash === true ? now : null;
+      try {
+        await env.DB.batch([
+          env.DB.prepare(
+            'UPDATE posts SET deleted_at = ?1, touched_at = ?2, touched_by = ?3 WHERE collection = ?4 AND slug = ?5',
+          ).bind(when, now, who, COLLECTION, slug),
+          env.DB.prepare(
+            `INSERT INTO posts_log (id, ts, collection, slug, action, before, after, who)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+          ).bind(crypto.randomUUID(), now, COLLECTION, slug,
+            b.trash === true ? 'trash' : 'restore',
+            JSON.stringify(existing), null, who),
+        ]);
+        return json({ ok: true, slug, trashed: b.trash === true });
+      } catch (e) {
+        console.error('post trash', String(e).slice(0, 160));
+        return json({ error: 'That did not save. Try again.' }, 503);
+      }
+    }
+
     // ── two open tabs cannot quietly overwrite each other ──────────────────
     // ⚠️ THE WRITE IS VERSIONED, AND UNTIL 2026-12-04 IT WAS NOT. Last save won
     // and neither person was told. functions/_conflict.ts carries the rule and
@@ -339,13 +482,13 @@ export const onRequestPut: PagesFunction<PostEnv> = async ({ request, env }) => 
     // has been read, in the same request that writes it, so there is no gap for
     // the other tab's save to land in. The composer's own checkFresh() is a
     // read, a round trip and then a PUT, which is a window and not a guard.
-    // ⚠️ TRASH AND RESTORE CARRY NO VERSION, and must not be refused for want of
-    // one: they are two-key bodies the editor sends to put a post out of sight
-    // and bring it back, and refusing the recovery control protects nobody. The
-    // kit's copy of this endpoint handles them in a branch ABOVE this line, so
-    // its gate never sees them; this copy has not been given that branch yet, so
-    // the exclusion is written down rather than assumed.
-    const clash = (b.trash === true || b.restore === true) ? null : versionGate(b.base, existing);
+    //
+    // ⚠️ BELOW THE TRASH BRANCH, deliberately. Trashing is reversible for
+    // thirty days and comes back whole, so it is not the unrecoverable case,
+    // and the editor sends trash and restore as two-key bodies with no `base`
+    // in them (public/rp-edit.js) — requiring one there would refuse the
+    // recovery control instead of protecting anything.
+    const clash = versionGate(b.base, existing);
     if (clash) return json(clash, 409);
 
     let v;
@@ -386,7 +529,11 @@ export const onRequestPut: PagesFunction<PostEnv> = async ({ request, env }) => 
       image_alt: v.image_alt || null,
       category: v.category || null,
       sort_order: existing ? existing.sort_order : null,
-      extra: existing ? existing.extra : '{}',
+      // ⚠️ MERGED, NEVER REPLACED. `extra` is the same column EMW's other
+      // three collections keep a portfolio url and an FAQ's tags in
+      // (migrations/0023_posts.sql), so writing an object with one key in it
+      // would delete whatever else a tenant holds there.
+      extra: extraWith(existing?.extra, { meta_title: v.meta_title, publish_at: v.publish_at }),
       origin: 'editor',
       created_at: existing ? existing.created_at : now,
       touched_at: now,
@@ -404,6 +551,20 @@ export const onRequestPut: PagesFunction<PostEnv> = async ({ request, env }) => 
       : existing.status !== after.status ? (after.status === 'published' ? 'publish' : 'unpublish')
         : 'update';
 
+    // ⚠️ `extra` IS IN THE DO UPDATE SET BELOW, AND WAS MISSING UNTIL
+    // 2026-12-04. That made two of this endpoint's own fields write-only on any
+    // post that already existed: extraWith() merged meta_title and publish_at
+    // correctly, the INSERT carried them for a brand new post, and the UPDATE
+    // then dropped them on every save after the first. So scheduling an
+    // existing post stored status='scheduled' with no instant, and
+    // publisher/src/index.ts fell back through its COALESCE to published_at —
+    // noon UTC, not the time the client picked — while the search title never
+    // persisted at all. Found by scripts/check-post-contract.mjs driving this
+    // endpoint rather than reading it.
+    //
+    // The columns deliberately NOT in that list: sort_order, created_at and
+    // deleted_at. Order is set elsewhere, a creation date cannot be re-created,
+    // and an ordinary save must not quietly take a post out of the trash.
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO posts (${COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
@@ -413,6 +574,7 @@ export const onRequestPut: PagesFunction<PostEnv> = async ({ request, env }) => 
            published_at = excluded.published_at, updated_at = excluded.updated_at,
            author = excluded.author, image = excluded.image, image_alt = excluded.image_alt,
            category = excluded.category, origin = excluded.origin,
+           extra = excluded.extra,
            touched_at = excluded.touched_at, touched_by = excluded.touched_by`,
       ).bind(
         after.collection, after.slug, after.status, after.title, after.description,
@@ -435,13 +597,13 @@ export const onRequestPut: PagesFunction<PostEnv> = async ({ request, env }) => 
     try { await keepFacets(env.DB, after.author || '', after.category || '', now); }
     catch (e) { console.error('post facets keep', String(e).slice(0, 160)); }
 
-
     // ── and onto the site ──────────────────────────────────────────────────
-    // ⚠️ ONLY WHEN THE BUILT SITE ACTUALLY CHANGES. The build selects
-    // status='published' and only that, so a draft is absent from the site
-    // exactly as it was a moment ago — asking for a deploy on every keystroke of
-    // an autosaving draft would be a build every two seconds and a client whose
-    // site rebuilt forty times while they wrote one post.
+    // ⚠️ ONLY WHEN THE BUILT SITE ACTUALLY CHANGES. scripts/_content-rows.mjs
+    // selects status='published' and only that, so a draft and a scheduled post
+    // are absent from the build exactly as they were a moment ago — asking for a
+    // deploy on every keystroke of an autosaving draft would be a build every
+    // two seconds and a client whose site rebuilt forty times while they wrote
+    // one post.
     //
     // The two cases that DO change it: this save leaves the post published, or
     // it took a published post away (unpublished, or retitled, or rewritten).
