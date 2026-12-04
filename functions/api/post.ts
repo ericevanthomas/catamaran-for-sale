@@ -468,7 +468,25 @@ export const onRequestPut: PagesFunction<PostEnv> = async ({ request, env }) => 
             b.trash === true ? 'trash' : 'restore',
             JSON.stringify(existing), null, who),
         ]);
-        return json({ ok: true, slug, trashed: b.trash === true });
+        // ⚠️ AND IT ASKS FOR A BUILD WHEN THE POST WAS ON THE SITE. Trashing a
+        // published post takes a page off the client's site, and putting one
+        // back puts a page on it — the same kind of change as unpublishing,
+        // which the branch below already asks for and this one never reached.
+        // Without this the page stood until the publisher's next five-minute
+        // cron and then QUIET_SECONDS on top: a client presses Move to trash,
+        // sees it gone from All posts, and finds it still on their site. That
+        // is mp_pub1nw's bug wearing a different hat.
+        //
+        // `existing.status` is what the SITE is carrying right now, and a
+        // trashed row keeps its status, so this is the right test in both
+        // directions.
+        let building = false;
+        if (existing.status === 'published') {
+          const ask = await askForABuild(env);
+          building = ask.building;
+          if (!building) console.log(`post ${b.trash === true ? 'trash' : 'restore'}: no build started [${ask.how}] ${ask.note}`);
+        }
+        return json({ ok: true, slug, trashed: b.trash === true, building });
       } catch (e) {
         console.error('post trash', String(e).slice(0, 160));
         return json({ error: 'That did not save. Try again.' }, 503);
