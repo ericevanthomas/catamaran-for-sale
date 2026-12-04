@@ -506,6 +506,94 @@ async function tick(env: Env): Promise<Record<string, unknown>> {
   return { ok: true, mode: isLive ? 'live' : 'shadow', watermark: key, live: live?.watermark ?? null, acted: v.act, posted, note, flipped };
 }
 
+/**
+ * Build NOW, because a person pressed Publish.
+ *
+ * ⚠️ WHY THIS EXISTS, AND WHY IT IS NOT `tick`. Eric, on the December board:
+ * "Hitting Publish puts the post live right away. Today it waits up to five
+ * minutes. The build hook is unset on all five sites." Both halves were true.
+ * functions/api/publish.ts has always tried to ask for a build the moment a
+ * client publishes — `askForABuild` — and it had exactly two ways to do it: a
+ * Cloudflare deploy hook, which cannot work because every RP Pages project is
+ * DIRECT UPLOAD and a deploy hook only rebuilds a project Cloudflare itself
+ * builds; or GITHUB_REPO plus a GITHUB_TOKEN on the Pages project. Neither was
+ * set on any of the five, so every publish fell through to this Worker's cron
+ * and the client waited up to five minutes before the build even started.
+ *
+ * The second one COULD have been set, and setting it would have been the wrong
+ * fix: it means a GitHub credential on five Pages projects, which is the
+ * per-repository PAT sprawl the fleet deliberately left behind on 2026-11-11
+ * for one GitHub App held here. One credential holder, and the site asks it.
+ *
+ * ── what it deliberately does NOT do ──────────────────────────────────────
+ * It does not read the live site and it does not run `decide`. A tick is a
+ * JUDGEMENT about whether a build is owed — is the site behind, has the editing
+ * stopped, has one been asked for already — and every one of those questions
+ * costs a round trip and exists to coalesce saves nobody asked to publish. A
+ * person pressing Publish has answered the whole question. Asking it again
+ * would put ten seconds and a fetch of the client's own home page in front of
+ * their build, to decide something they already decided.
+ *
+ * ── what it keeps ─────────────────────────────────────────────────────────
+ *   MODE   a shadow Worker still posts nothing. That is what the mode means,
+ *          and a bypass that ignored it would make shadow worthless.
+ *   a floor  the same watermark is not dispatched twice inside FLOOR_SECONDS.
+ *          Publishing again with nothing changed is the one way to loop this,
+ *          and the answer is still "a build is coming", because one is.
+ *   the state  `triggered_watermark`/`triggered_at` are written exactly as a
+ *          tick writes them, so the cron's own cooldown sees this build and
+ *          does not queue a second one behind it.
+ */
+const FLOOR_SECONDS = 60;
+
+async function buildNow(env: Env): Promise<Record<string, unknown>> {
+  const isLive = env.MODE === 'live';
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+
+  const wm = await watermark(env.DB);
+  const key = wmKey(wm);
+  const st = await readState(env.DB);
+
+  if (!env.GITHUB_REPO) {
+    return { ok: false, mode: isLive ? 'live' : 'shadow', watermark: key, posted: null,
+             building: false, note: 'GITHUB_REPO is not set — nothing to post to' };
+  }
+  if (!isLive) {
+    return { ok: true, mode: 'shadow', watermark: key, posted: null, building: false,
+             note: `[shadow] would have fired repository_dispatch for ${key} on request` };
+  }
+
+  const asked = st.triggered_watermark === key ? secs(st.triggered_at, now) : null;
+  if (asked !== null && asked < FLOOR_SECONDS) {
+    // A build of exactly these bytes is already on its way. `building` is true
+    // because that is the honest answer to the client waiting for it.
+    return { ok: true, mode: 'live', watermark: key, posted: null, building: true,
+             note: `a build of ${key} was asked for ${asked}s ago and is already on its way` };
+  }
+
+  const gap = appCredentialGap(env);
+  if (gap) {
+    return { ok: false, mode: 'live', watermark: key, posted: null, building: false,
+             note: `${gap} — nothing to post to` };
+  }
+  const auth = await installationToken(env);
+  if (!auth.ok) {
+    return { ok: false, mode: 'live', watermark: key, posted: null, building: false,
+             note: `cannot authenticate as the GitHub App [${auth.kind}]: ${auth.detail}` };
+  }
+  const r = await dispatch(env, key, auth.token);
+  if (!r.ok) {
+    return { ok: false, mode: 'live', watermark: key, posted: null, building: false,
+             note: `repository_dispatch refused: ${r.detail}` };
+  }
+  await env.DB.prepare('UPDATE publish_state SET triggered_watermark = ?1, triggered_at = ?2 WHERE id = 1')
+    .bind(key, nowIso).run();
+  console.log(`${nowIso} ${env.RP_SITE || '?'} build on request: ${r.detail} for ${key}`);
+  return { ok: true, mode: 'live', watermark: key, posted: r.detail, building: true,
+           note: `requested a build of ${key} because somebody pressed Publish` };
+}
+
 // ── the surfaces ───────────────────────────────────────────────────────────
 
 export default {
@@ -580,6 +668,14 @@ export default {
       // cron. Honours MODE exactly as the cron does, so this cannot publish
       // anything the schedule would not have published.
       if (url.pathname === '/tick' && request.method === 'POST') return json(await tick(env));
+
+      // ⚠️ THE HOOK THE SITE CALLS WHEN A CLIENT PRESSES PUBLISH. See buildNow
+      // above for why it is not /tick. functions/api/publish.ts and
+      // functions/api/post.ts both reach it through functions/_build-hook.ts,
+      // with RP_PUBLISHER_KEY, which is the same key this whole surface is
+      // behind — so the site can ask for a build and still cannot read, write
+      // or publish anything in this Worker's database.
+      if (url.pathname === '/build' && request.method === 'POST') return json(await buildNow(env));
 
       return new Response('Not found', { status: 404 });
     } catch (e) {

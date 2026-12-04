@@ -95,3 +95,26 @@ PUBLIC_TURNSTILE_SITE_KEY = "0x4AAAAAADpGxAv48QfGXpQr"
 # taken by the platform endpoint. It lives HERE and not only in the Pages
 # project because a deploy replaces the plain-text variables with this block.
 RP_NOTIFY = "eric@electromagneticweb.com"
+
+# ── the build hook: how a Publish press reaches the build ──────────────────
+# ⚠️ THIS WAS UNSET ON ALL FIVE SITES UNTIL 2026-12-04, and the cost was the
+# whole of Eric's board item "Hitting Publish puts the post live right away":
+# functions/api/publish.ts has always tried to ask for a build the moment a
+# client publishes, and it had only two ways to do it — a Cloudflare deploy
+# hook, which cannot work because every RP Pages project is DIRECT UPLOAD, or a
+# GitHub credential on the Pages project. Neither existed anywhere, so every
+# publish on the whole fleet fell through to the publisher Worker's five-minute
+# cron and then waited QUIET_SECONDS on top.
+#
+# The site now asks its own publisher Worker, which already holds the GitHub App
+# key and already fires every build on this fleet: POST /build, behind
+# RP_PUBLISHER_KEY. ONE credential holder, and the site asks it — rather than a
+# GitHub token on five public-facing Pages projects, which is the per-repository
+# PAT sprawl the fleet left behind on 2026-11-11. functions/_build-hook.ts
+# carries the rest of the reasoning.
+#
+# ⚠️ THE URL IS HERE AND NOT ONLY IN THE DASHBOARD, because `wrangler pages
+# deploy` REPLACES a project's plain vars with what this file lists: a var set
+# in the dashboard alone is a var the next deploy deletes. The key is a Pages
+# SECRET, set once per project with the API, and secrets survive a deploy.
+RP_PUBLISHER_URL = "https://rp-catamaran-publisher.emw-auth.workers.dev"

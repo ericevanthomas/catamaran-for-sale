@@ -16,49 +16,20 @@ import { readSession, type EditorEnv } from '../_editor-session';
 import { resolve } from '../_resolve';
 import { assemble, TABLES } from '../../scripts/_assemble.mjs';
 import { SQL, fold, wmKey } from '../../scripts/_watermark.mjs';
+import { askForABuild, type BuildHookEnv } from '../_build-hook';
 
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
 
-interface PublishEnv extends EditorEnv {
+// ⚠️ THE HOOK LIVES IN ONE FILE NOW, functions/_build-hook.ts, because it is
+// called from two places — here and functions/api/post.ts, since a published
+// POST is a change to the site exactly as a headline edit is — and because on
+// 2026-12-04 it turned out to be set on NONE of the five sites. Every publish on
+// the whole fleet fell through to the publisher Worker's five-minute cron. The
+// file carries the whole story, including why the fix is not a GitHub token on
+// five Pages projects.
+interface PublishEnv extends EditorEnv, BuildHookEnv {
   DB: D1Database;
-  // ⚠️ A DEPLOY HOOK CANNOT WORK ON THIS PROJECT. rp-test-site is a direct-upload
-  // Pages project with no git source, and a deploy hook only rebuilds a project
-  // Cloudflare itself builds. Asking GitHub Actions to build is the path that
-  // exists, and it is the one electromagneticweb.com already uses.
-  GITHUB_REPO?: string;          // owner/repo — committed, not secret
-  GITHUB_EVENT_TYPE?: string;
-  GITHUB_TOKEN?: string;         // secret
-  RP_DEPLOY_HOOK?: string;       // for a project that IS git-connected
-}
-
-// Ask for a build. Returns false rather than throwing: the content is already
-// published either way, and the five-minute publisher will notice and build.
-async function askForABuild(env: PublishEnv): Promise<boolean> {
-  if (env.RP_DEPLOY_HOOK) {
-    try { return (await fetch(env.RP_DEPLOY_HOOK, { method: 'POST' })).ok; } catch { return false; }
-  }
-  if (env.GITHUB_REPO && env.GITHUB_TOKEN) {
-    try {
-      const r = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/dispatches`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${env.GITHUB_TOKEN}`,
-          accept: 'application/vnd.github+json',
-          'x-github-api-version': '2022-11-28',
-          'content-type': 'application/json',
-          'user-agent': 'rp-publish/1',   // GitHub rejects a request without one
-        },
-        body: JSON.stringify({
-          event_type: env.GITHUB_EVENT_TYPE || 'publish',
-          client_payload: { asked_at: new Date().toISOString(), by: 'publish-button' },
-        }),
-        signal: AbortSignal.timeout(20000),
-      });
-      return r.status === 204;
-    } catch { return false; }
-  }
-  return false;
 }
 
 export const onRequestPost: PagesFunction<PublishEnv> = async ({ request, env }) => {
@@ -110,11 +81,13 @@ export const onRequestPost: PagesFunction<PublishEnv> = async ({ request, env })
   }
   await env.DB.batch(stmts);
 
-  // Ask Cloudflare to rebuild. A publish that cannot reach the hook has still
+  // Ask for the build, now. A publish that cannot reach the hook has still
   // moved the content — saying so is better than pretending it failed, because
-  // the five-minute publisher will notice and build anyway.
+  // the five-minute publisher will notice and build anyway. `building` is what
+  // the editor shows the client, so it has to be the truth about THIS site.
   const built = await askForABuild(env);
-  return json({ ok: true, published: plan.length, building: built });
+  if (!built.building) console.log(`publish: no build started [${built.how}] ${built.note}`);
+  return json({ ok: true, published: plan.length, building: built.building });
 };
 
 // What is waiting to be published, for the button to count.

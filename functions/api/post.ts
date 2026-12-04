@@ -63,6 +63,8 @@
 //   is what "take it down" actually means — is a status change through the PUT
 //   above, and it is logged as one.
 import { readSessionFull, type EditorEnv } from '../_editor-session';
+import { versionGate } from '../_conflict';
+import { askForABuild, type BuildHookEnv } from '../_build-hook';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -76,6 +78,15 @@ const json = (body: unknown, status = 200) =>
 // so handing them to a markdown composer would be offering an editor for
 // something that is not a document.
 const COLLECTION = 'blog';
+
+// ⚠️ PUBLISHING A POST IS PUBLISHING. /api/publish has always asked for a build
+// the moment a client presses Publish on their page copy; a post went through
+// this endpoint instead and asked for nothing, so the one thing a client is most
+// likely to want on their site in the next minute was the one thing that waited
+// for a five-minute cron and then for QUIET_SECONDS of silence on top. See
+// functions/_build-hook.ts.
+interface PostEnv extends EditorEnv, BuildHookEnv {}
+
 
 const OK_SLUG = /^[a-z0-9][a-z0-9-]{0,80}$/;
 const OK_PATH = /^\/[A-Za-z0-9\-._~/%]{0,300}$/;
@@ -197,7 +208,7 @@ async function keepFacets(db: D1Database, author: string, category: string, now:
   if (jobs.length) await db.batch(jobs);
 }
 
-export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) => {
+export const onRequestGet: PagesFunction<PostEnv> = async ({ request, env }) => {
   const sess = await readSessionFull(request, env);
   if (!sess) return json({ error: 'sign in to edit' }, 401);
   const url = new URL(request.url);
@@ -277,7 +288,7 @@ export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) =
   }
 };
 
-export const onRequestPut: PagesFunction<EditorEnv> = async ({ request, env }) => {
+export const onRequestPut: PagesFunction<PostEnv> = async ({ request, env }) => {
   const sess = await readSessionFull(request, env);
   if (!sess) return json({ error: 'sign in to edit' }, 401);
   const who = sess.who;
@@ -320,6 +331,22 @@ export const onRequestPut: PagesFunction<EditorEnv> = async ({ request, env }) =
         error: 'Another post already uses that web address. Change it and save again.',
       }, 409);
     }
+
+    // ── two open tabs cannot quietly overwrite each other ──────────────────
+    // ⚠️ THE WRITE IS VERSIONED, AND UNTIL 2026-12-04 IT WAS NOT. Last save won
+    // and neither person was told. functions/_conflict.ts carries the rule and
+    // the whole story; what matters here is where the check SITS: after the row
+    // has been read, in the same request that writes it, so there is no gap for
+    // the other tab's save to land in. The composer's own checkFresh() is a
+    // read, a round trip and then a PUT, which is a window and not a guard.
+    // ⚠️ TRASH AND RESTORE CARRY NO VERSION, and must not be refused for want of
+    // one: they are two-key bodies the editor sends to put a post out of sight
+    // and bring it back, and refusing the recovery control protects nobody. The
+    // kit's copy of this endpoint handles them in a branch ABOVE this line, so
+    // its gate never sees them; this copy has not been given that branch yet, so
+    // the exclusion is written down rather than assumed.
+    const clash = (b.trash === true || b.restore === true) ? null : versionGate(b.base, existing);
+    if (clash) return json(clash, 409);
 
     let v;
     try { v = vet(b, existing); } catch (e) { return json({ error: (e as Error).message }, 422); }
@@ -408,7 +435,26 @@ export const onRequestPut: PagesFunction<EditorEnv> = async ({ request, env }) =
     try { await keepFacets(env.DB, after.author || '', after.category || '', now); }
     catch (e) { console.error('post facets keep', String(e).slice(0, 160)); }
 
-    return json({ ok: true, action, post: after, saved_at: now });
+
+    // ── and onto the site ──────────────────────────────────────────────────
+    // ⚠️ ONLY WHEN THE BUILT SITE ACTUALLY CHANGES. The build selects
+    // status='published' and only that, so a draft is absent from the site
+    // exactly as it was a moment ago — asking for a deploy on every keystroke of
+    // an autosaving draft would be a build every two seconds and a client whose
+    // site rebuilt forty times while they wrote one post.
+    //
+    // The two cases that DO change it: this save leaves the post published, or
+    // it took a published post away (unpublished, or retitled, or rewritten).
+    // `existing.status` is what the site is carrying right now.
+    const onTheSite = after.status === 'published' || existing?.status === 'published';
+    let building = false;
+    if (onTheSite) {
+      const ask = await askForABuild(env);
+      building = ask.building;
+      if (!building) console.log(`post ${action}: no build started [${ask.how}] ${ask.note}`);
+    }
+
+    return json({ ok: true, action, post: after, saved_at: now, building });
   } catch (e) {
     const msg = String(e);
     console.error('post put', msg.slice(0, 200));
