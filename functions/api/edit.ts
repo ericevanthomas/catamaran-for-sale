@@ -18,7 +18,7 @@ export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) =
   // and minting it from `who` alone silently dropped the uid the dashboard
   // vouched for — so a correct handoff was undone by the next editor load,
   // and every chat started here was written as nobody (Eric 2026-10-06).
-  const sess = await readSessionFull(request, env.RP_SERVICE_KEY);
+  const sess = await readSessionFull(request, env);
   const who = sess?.who || null;
   if (!who) return json({ error: 'sign in to edit' }, 401);
   try {
@@ -42,15 +42,19 @@ export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) =
     // BOOTS against — `var API = '/api/edit'` — so a capability added to
     // /api/edit-session alone would never reach the menu.
     const body = json({ who, rp: sess?.rp === true, caps: sess?.caps || [], fields, dash: env.RP_DASH || null });
-    if (env.RP_SERVICE_KEY) {
-      // The ROLE has to survive the sliding renewal. Re-minting without it
-      // silently demoted a creator to a client on the very next request the
-      // editor made, which is every page load.
-      // The CAPABILITIES have to survive the sliding renewal too, for the same
-      // reason the role does: re-minting without them would switch a client's
-      // blog off on the very next request the editor made, which is every page
-      // load.
-      body.headers.append('set-cookie', sessionCookie(await mintSession(who, env.RP_SERVICE_KEY, sess?.uid ?? null, sess?.rp === true, sess?.caps ?? null)));
+    // The ROLE has to survive the sliding renewal. Re-minting without it
+    // silently demoted a creator to a client on the very next request the
+    // editor made, which is every page load.
+    // The CAPABILITIES have to survive the sliding renewal too, for the same
+    // reason the role does: re-minting without them would switch a client's
+    // blog off on the very next request the editor made, which is every page
+    // load.
+    // The SITE survives it because mintSession reads it from this deployment's
+    // own binding, so a renewal cannot widen a session beyond the site that
+    // issued it.
+    const renewed = await mintSession(who, env, sess?.uid ?? null, sess?.rp === true, sess?.caps ?? null);
+    if (renewed) {
+      body.headers.append('set-cookie', sessionCookie(renewed));
       body.headers.append('set-cookie',
         `rp_edit_on=1; Path=/; Max-Age=${60 * 60 * 24 * 30}; Secure; SameSite=Lax`);
     }
@@ -62,7 +66,7 @@ export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) =
 };
 
 export const onRequestPost: PagesFunction<EditorEnv> = async ({ request, env }) => {
-  const who = await readSession(request, env.RP_SERVICE_KEY);
+  const who = await readSession(request, env);
   if (!who) return json({ error: 'sign in to edit' }, 401);
 
   let body: { field?: string; value?: unknown; revert?: boolean; path?: string };
@@ -174,7 +178,7 @@ export const onRequestPost: PagesFunction<EditorEnv> = async ({ request, env }) 
 // save of the previous value, so it lands in the log like anything else and can
 // itself be undone.
 export const onRequestPut: PagesFunction<EditorEnv> = async ({ request, env }) => {
-  const who = await readSession(request, env.RP_SERVICE_KEY);
+  const who = await readSession(request, env);
   if (!who) return json({ error: 'sign in to edit' }, 401);
   try {
     const rows = await env.DB.prepare(

@@ -198,7 +198,7 @@ async function keepFacets(db: D1Database, author: string, category: string, now:
 }
 
 export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) => {
-  const sess = await readSessionFull(request, env.RP_SERVICE_KEY);
+  const sess = await readSessionFull(request, env);
   if (!sess) return json({ error: 'sign in to edit' }, 401);
   const url = new URL(request.url);
 
@@ -278,7 +278,7 @@ export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) =
 };
 
 export const onRequestPut: PagesFunction<EditorEnv> = async ({ request, env }) => {
-  const sess = await readSessionFull(request, env.RP_SERVICE_KEY);
+  const sess = await readSessionFull(request, env);
   if (!sess) return json({ error: 'sign in to edit' }, 401);
   const who = sess.who;
 

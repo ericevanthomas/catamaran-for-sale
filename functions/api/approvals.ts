@@ -48,7 +48,7 @@ const OK_SHAPE = /^[a-f0-9]{6,64}$/;
 // cookie (edit-session.ts, 2026-09-29). `as` names the person it is acting
 // for, so a row never says "a machine did it".
 async function whoAsks(request: Request, env: EditorEnv): Promise<{ who: string; rp: boolean } | null> {
-  const sess = await readSessionFull(request, env.RP_SERVICE_KEY);
+  const sess = await readSessionFull(request, env);
   if (sess) return { who: sess.who, rp: sess.rp };
   const url = new URL(request.url);
   const key = url.searchParams.get('k') || '';

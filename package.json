@@ -24,7 +24,9 @@
     "check:resolve": "node --experimental-strip-types scripts/check-resolve.mjs",
     "check:content": "node scripts/check-content-roundtrip.mjs",
     "map": "node scripts/check-mapping.mjs --write",
-    "check": "npm run check:editable && npm run check:mapping && npm run check:resolve",
+    "check": "npm run check:editor-site && npm run check:editable && npm run check:mapping && npm run check:resolve",
+    "check:editor-site": "node --experimental-strip-types scripts/check-editor-site.mjs",
+    "edit-secret": "node scripts/derive-edit-secret.mjs",
 
     "seed:content": "node scripts/seed-content.mjs",
     "seed:media": "node scripts/seed-media.mjs",

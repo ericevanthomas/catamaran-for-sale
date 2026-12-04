@@ -40,7 +40,9 @@ import { readSession } from '../_editor-session';
 // when the drawer opens, while /api/media is called again on every refresh.
 import { emptyTrash } from '../_trash';
 
-interface Env { DB: D1Database; MEDIA?: R2Bucket; RP_SERVICE_KEY?: string }
+// RP_EDIT_SECRET and RP_SITE are what the editor session is read from: this
+// site's own cookie key, and the site the cookie must name.
+interface Env { DB: D1Database; MEDIA?: R2Bucket; RP_SERVICE_KEY?: string; RP_EDIT_SECRET?: string; RP_SITE?: string }
 
 // ⚠️ EVERY route here is behind the editor session, the same gate
 // functions/api/media.ts uses. The first version of this file had no check at
@@ -50,7 +52,7 @@ interface Env { DB: D1Database; MEDIA?: R2Bucket; RP_SERVICE_KEY?: string }
 // the only test that would have caught it — it builds and runs identically
 // either way.
 const guard = async (request: Request, env: Env) =>
-  (await readSession(request, env.RP_SERVICE_KEY)) ? null : json({ error: 'sign in to edit' }, 401);
+  (await readSession(request, env)) ? null : json({ error: 'sign in to edit' }, 401);
 
 const json = (b: unknown, s = 200) =>
   new Response(JSON.stringify(b), { status: s, headers: { 'content-type': 'application/json' } });

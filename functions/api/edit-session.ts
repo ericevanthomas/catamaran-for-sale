@@ -36,7 +36,7 @@ export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) =
   }
 
   // Already signed in: say so, so the editor can ask without a round trip.
-  const sess = await readSessionFull(request, env.RP_SERVICE_KEY);
+  const sess = await readSessionFull(request, env);
   if (sess && !url.searchParams.get('k') && !url.searchParams.get('t')) {
     // `rp` is what the editor builds the Review mappings row from. It is a
     // claim the SERVER makes about this cookie, not something the page decides
@@ -63,12 +63,19 @@ export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) =
     // client has would be a lane that cannot test the client's own site.
     if (env.RP_SERVICE_KEY && key === env.RP_SERVICE_KEY) grant = { who: url.searchParams.get('as') || 'Eric Thomas', uid: null, rp: true, caps: ['blog'] };
   }
-  if (!grant || !env.RP_SERVICE_KEY) {
+  if (!grant) {
     // No hint about which half was wrong, and no timing signal worth having.
     return new Response('Not found', { status: 404 });
   }
 
-  const value = await mintSession(grant.who, env.RP_SERVICE_KEY, grant.uid, grant.rp, grant.caps);
+  // ⚠️ The cookie is signed with THIS SITE'S OWN key (RP_EDIT_SECRET) and names
+  // THIS SITE inside the signature, so it is worthless on any other client's
+  // deployment. A site with no editor key, or with no RP_SITE to bind to, mints
+  // nothing: mintSession returns null and this answers the same bare 404 as a
+  // bad voucher. See functions/_editor-session.ts for why that is the only
+  // acceptable failure.
+  const value = await mintSession(grant.who, env, grant.uid, grant.rp, grant.caps);
+  if (!value) return new Response('Not found', { status: 404 });
   const headers = new Headers({ location: url.searchParams.get('to') || '/' });
   headers.append('set-cookie', sessionCookie(value));
   headers.append('set-cookie', hintCookie(true));

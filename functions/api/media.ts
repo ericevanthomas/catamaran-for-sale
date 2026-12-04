@@ -74,7 +74,7 @@ function sniff(buf: ArrayBuffer, ext: string) {
 }
 
 export const onRequestGet: PagesFunction<MediaEnv> = async ({ request, env }) => {
-  if (!(await readSession(request, env.RP_SERVICE_KEY))) return json({ error: 'sign in to edit' }, 401);
+  if (!(await readSession(request, env))) return json({ error: 'sign in to edit' }, 401);
   try {
     await seedOnce(env.DB, new Date().toISOString()).catch(() => {});
   const r = await env.DB.prepare(
@@ -162,7 +162,7 @@ export const onRequestPost: PagesFunction<MediaEnv> = async (ctx) => {
 };
 
 const handleMediaPost: PagesFunction<MediaEnv> = async ({ request, env }) => {
-  const who = await readSession(request, env.RP_SERVICE_KEY);
+  const who = await readSession(request, env);
   if (!who) return json({ error: 'sign in to edit' }, 401);
   if (!env.MEDIA) return json({ error: 'Photo storage is not set up on this site yet.' }, 503);
   const url = new URL(request.url);

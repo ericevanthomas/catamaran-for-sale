@@ -62,7 +62,7 @@ async function askForABuild(env: PublishEnv): Promise<boolean> {
 }
 
 export const onRequestPost: PagesFunction<PublishEnv> = async ({ request, env }) => {
-  const who = await readSession(request, env.RP_SERVICE_KEY);
+  const who = await readSession(request, env);
   if (!who) return json({ error: 'sign in to publish' }, 401);
 
   const drafts = (await env.DB.prepare('SELECT field, value FROM content ORDER BY field').all<{ field: string; value: string }>()).results || [];
@@ -156,7 +156,7 @@ async function liveStamp(request: Request): Promise<string | null> {
 }
 
 export const onRequestGet: PagesFunction<PublishEnv> = async ({ request, env }) => {
-  const who = await readSession(request, env.RP_SERVICE_KEY);
+  const who = await readSession(request, env);
   if (!who) return json({ error: 'sign in' }, 401);
   const r = await env.DB.prepare('SELECT count(*) AS n FROM content').first<{ n: number }>();
 

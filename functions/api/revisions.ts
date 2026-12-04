@@ -30,7 +30,7 @@ const site = async (db: D1Database) => {
 };
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
-  const who = await readSession(request, env.RP_SERVICE_KEY);
+  const who = await readSession(request, env);
   if (!who) return json({ error: 'sign in' }, 401);
   const rows = (await env.DB.prepare(
     `SELECT id, created_at, created_by FROM revision WHERE entity = 'site' ORDER BY created_at DESC LIMIT 30`,
@@ -39,7 +39,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 };
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
-  const who = await readSession(request, env.RP_SERVICE_KEY);
+  const who = await readSession(request, env);
   if (!who) return json({ error: 'sign in' }, 401);
 
   let body: { id?: string; preview?: boolean };

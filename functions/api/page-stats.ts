@@ -16,7 +16,7 @@ const json = (body: unknown, status = 200) =>
 const DAYS = 30;
 
 export const onRequestGet: PagesFunction<EditorEnv> = async ({ request, env }) => {
-  const who = await readSession(request, env.RP_SERVICE_KEY);
+  const who = await readSession(request, env);
   if (!who) return json({ error: 'sign in first' }, 401);
 
   const url = new URL(request.url);

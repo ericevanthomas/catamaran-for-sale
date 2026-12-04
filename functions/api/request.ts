@@ -34,7 +34,7 @@ const MAPPING = 'mapping';
 const clip = (s: unknown, n: number) => String(s == null ? '' : s).slice(0, n);
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
-  const sess = await readSessionFull(request, env.RP_SERVICE_KEY);
+  const sess = await readSessionFull(request, env);
   const who = sess ? sess.who : null;
   if (!who) return json({ error: 'sign in first' }, 401);
   const url = new URL(request.url);
@@ -70,7 +70,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 };
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env, waitUntil }) => {
-  const sess = await readSessionFull(request, env.RP_SERVICE_KEY);
+  const sess = await readSessionFull(request, env);
   const who = sess ? sess.who : null;
   if (!who) return json({ error: 'sign in first' }, 401);
 
@@ -174,7 +174,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env, waitUnti
 const CLIENT_STATUS = new Set(['done', 'withdrawn', 'queued']);
 
 export const onRequestPatch: PagesFunction<Env> = async ({ request, env }) => {
-  const sess = await readSessionFull(request, env.RP_SERVICE_KEY);
+  const sess = await readSessionFull(request, env);
   const who = sess ? sess.who : null;
   if (!who) return json({ error: 'sign in first' }, 401);
 
